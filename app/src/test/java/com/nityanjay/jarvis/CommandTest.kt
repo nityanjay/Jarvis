@@ -13,6 +13,12 @@ class CommandTest {
         assertEquals(Command.Forget(3), parse("forget #3"))
     }
 
+    @Test fun limitsModelActions() {
+        assertEquals(Command.OpenApp("Chrome"), fromModel("open Chrome"))
+        assertEquals(Command.Unknown, fromModel("forget 1"))
+        assertEquals(Command.Unknown, fromModel("open Chrome\nand more"))
+    }
+
     @Test fun rejectsOtherText() {
         assertEquals(Command.Unknown, parse("delete all my files"))
         assertEquals(Command.Unknown, parse("forget 99999999999999999999"))

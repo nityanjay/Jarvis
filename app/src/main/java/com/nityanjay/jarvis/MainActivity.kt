@@ -3,6 +3,7 @@ package com.nityanjay.jarvis
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import android.speech.RecognitionListener
@@ -22,6 +23,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import java.io.File
+import java.util.concurrent.Executors
 import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
@@ -34,6 +37,17 @@ class MainActivity : ComponentActivity() {
     private val prefs by lazy { getSharedPreferences("voice", MODE_PRIVATE) }
     private val speechRate get() = prefs.getFloat("rate", 0.8f)
 
+    private var brain: Brain? = null
+    private val worker = Executors.newSingleThreadExecutor()
+    private var status by mutableStateOf("No model loaded")
+    private var busy by mutableStateOf(false)
+    private val modelFile get() = File(filesDir, "model.litertlm")
+
+    private val pickModel =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) importModel(uri)
+        }
+
     private val micPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             if (granted) listen() else reply("Microphone permission was not granted.")
@@ -44,6 +58,10 @@ class MainActivity : ComponentActivity() {
         store = Store(this)
         messages.addAll(store.messages())
         tts = TextToSpeech(this) { }
+        if (modelFile.exists()) {
+            busy = true
+            worker.execute { loadModel() }
+        }
         setContent {
             MaterialTheme(
                 colorScheme = darkColorScheme(
@@ -59,6 +77,8 @@ class MainActivity : ComponentActivity() {
         recognizer?.destroy()
         tts?.shutdown()
         store.close()
+        worker.execute { brain?.close() }
+        worker.shutdown()
         super.onDestroy()
     }
 
@@ -72,6 +92,10 @@ class MainActivity : ComponentActivity() {
         Column(Modifier.safeDrawingPadding().padding(16.dp)) {
             Text("JARVIS", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.primary)
             Text("Try: open youtube · remember I like tea · show memory · forget 1 · speak slower · speak faster")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(status, Modifier.weight(1f))
+                TextButton(enabled = !busy, onClick = { pickModel.launch(arrayOf("*/*")) }) { Text("Import model") }
+            }
             LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list) {
                 items(messages) { m ->
                     Text(
@@ -83,7 +107,7 @@ class MainActivity : ComponentActivity() {
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(input, { input = it }, Modifier.weight(1f), label = { Text("Command") })
-                TextButton(onClick = { handle(input); input = "" }) { Text("Send") }
+                TextButton(enabled = !busy, onClick = { handle(input); input = "" }) { Text("Send") }
                 Button(onClick = { if (listening) stopListening() else startVoice() }) {
                     Text(if (listening) "Stop" else "Speak")
                 }
@@ -123,10 +147,73 @@ class MainActivity : ComponentActivity() {
         tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "reply")
     }
 
+    private fun importModel(uri: Uri) {
+        busy = true
+        status = "Copying model. Keep the app open."
+        worker.execute {
+            val temp = File(filesDir, "model.tmp")
+            val copied = runCatching {
+                contentResolver.openInputStream(uri)!!.use { input ->
+                    temp.outputStream().use { input.copyTo(it) }
+                }
+                brain?.close()
+                brain = null
+                check(temp.renameTo(modelFile)) { "Could not save the model" }
+            }
+            if (copied.isSuccess) loadModel()
+            else {
+                temp.delete()
+                runOnUiThread {
+                    busy = false
+                    status = "Import failed: ${copied.exceptionOrNull()?.message}"
+                }
+            }
+        }
+    }
+
+    private fun loadModel() {
+        runOnUiThread { status = "Loading model..." }
+        val result = runCatching { Brain(modelFile.path, cacheDir.path) }
+        brain = result.getOrNull()
+        runOnUiThread {
+            busy = false
+            status = result.fold(
+                { if (it.usingGpu) "Model ready (GPU)" else "Model ready (CPU, slower)" },
+                { "Model failed to load: ${it.message}" },
+            )
+        }
+    }
+
+    private fun think(text: String) {
+        busy = true
+        val facts = store.facts().takeLast(20).joinToString("\n") { it.second }
+        val recent = messages.dropLast(1).takeLast(6)
+            .joinToString("\n") { (if (it.fromUser) "User: " else "Jarvis: ") + it.text.take(300) }
+        val prompt = "Saved facts:\n$facts\nRecent chat:\n$recent\nUser says: $text"
+        worker.execute {
+            val answer = runCatching { brain!!.ask(prompt) }
+            runOnUiThread {
+                busy = false
+                answer.fold(
+                    {
+                        val command = fromModel(it)
+                        if (command == Command.Unknown) reply(it) else run(command)
+                    },
+                    { reply("The model failed: ${it.message}") },
+                )
+            }
+        }
+    }
+
     private fun handle(raw: String) {
-        if (raw.isBlank()) return
+        if (raw.isBlank() || busy) return
         add(Message(true, raw.trim()))
-        when (val c = parse(raw)) {
+        val command = parse(raw)
+        if (command == Command.Unknown && brain != null) think(raw.trim()) else run(command)
+    }
+
+    private fun run(c: Command) {
+        when (c) {
             is Command.OpenApp -> openApp(c.name)
             Command.OpenSettings -> pending = "Open Android settings" to Intent(Settings.ACTION_SETTINGS)
             is Command.Remember -> reply("Saved as #${store.remember(c.fact)}.")
@@ -139,7 +226,7 @@ class MainActivity : ComponentActivity() {
                 prefs.edit().putFloat("rate", rate).apply()
                 reply("Voice speed is now ${(rate * 100).roundToInt()} percent.")
             }
-            Command.Unknown -> reply("I only know a few commands so far. The AI model is not added yet.")
+            Command.Unknown -> reply("I only know basic commands until you import a model.")
         }
     }
 

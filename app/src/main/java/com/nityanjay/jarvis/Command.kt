@@ -11,6 +11,13 @@ sealed interface Command {
     data object Unknown : Command
 }
 
+/** Actions the model may request. Deleting memory is left to the user. */
+fun fromModel(reply: String): Command {
+    val line = reply.trim().trim('`', '"')
+    if ('\n' in line) return Command.Unknown
+    return parse(line).takeUnless { it is Command.Forget } ?: Command.Unknown
+}
+
 fun parse(input: String): Command {
     val text = input.trim().trimEnd('.', '!', '?')
     val lower = text.lowercase()
