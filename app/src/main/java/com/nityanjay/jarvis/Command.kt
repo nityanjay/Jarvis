@@ -1,0 +1,27 @@
+package com.nityanjay.jarvis
+
+/** Structured commands. Only these can ever be executed. */
+sealed interface Command {
+    data class OpenApp(val name: String) : Command
+    data object OpenSettings : Command
+    data class Remember(val fact: String) : Command
+    data object ShowMemory : Command
+    data class Forget(val id: Long) : Command
+    data object Unknown : Command
+}
+
+fun parse(input: String): Command {
+    val text = input.trim().trimEnd('.', '!', '?')
+    val lower = text.lowercase()
+    Regex("^forget\\s+#?(\\d+)$").find(lower)?.let {
+        val id = it.groupValues[1].toLongOrNull() ?: return Command.Unknown
+        return Command.Forget(id)
+    }
+    return when {
+        lower == "open settings" -> Command.OpenSettings
+        lower.startsWith("open ") -> Command.OpenApp(text.substring(5).trim())
+        lower.startsWith("remember ") -> Command.Remember(text.substring(9).trim())
+        lower == "show memory" || lower == "what do you remember" -> Command.ShowMemory
+        else -> Command.Unknown
+    }
+}
