@@ -26,4 +26,4 @@ To rebuild: **Actions → Build APK → Run workflow**.
 3. After it says ready, you can delete the download.
 
 ## Dependencies
-Android Gradle Plugin 8.7.3, Kotlin 2.3.0, LiteRT-LM, Gradle 8.9, Compose BOM 2024.12.01, JDK 17.
+Android Gradle Plugin 8.13.0, Kotlin 2.3.0, LiteRT-LM 0.21.0, Gradle 8.13, Compose BOM 2024.12.01, JDK 17.
