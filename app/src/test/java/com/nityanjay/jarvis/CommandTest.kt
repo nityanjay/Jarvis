@@ -19,6 +19,22 @@ class CommandTest {
         assertEquals(Command.Unknown, fromModel("open Chrome\nand more"))
     }
 
+    @Test fun parsesSearchAndTasks() {
+        assertEquals(Command.Search("youtube", "minecraft"), parse("Open YouTube and search Minecraft".replace("Minecraft", "minecraft")))
+        assertEquals(Command.Search("youtube", "minecraft"), parse("search for minecraft on youtube"))
+        assertEquals(Command.Task("open clock and start a timer"), parse("open clock and start a timer"))
+    }
+
+    @Test fun guardsAgentSteps() {
+        assertEquals(Step.Tap(4), parseStep("tap 4"))
+        assertEquals(Step.Type(2, "Minecraft"), parseStep("type 2 Minecraft"))
+        assertEquals(null, parseStep("I will tap the button"))
+        assertEquals(true, isRisky("Send message"))
+        assertEquals(false, isRisky("Search"))
+        assertEquals(true, isBlockedApp("com.phonepe.app"))
+        assertEquals(false, isBlockedApp("com.google.android.youtube"))
+    }
+
     @Test fun rejectsOtherText() {
         assertEquals(Command.Unknown, parse("delete all my files"))
         assertEquals(Command.Unknown, parse("forget 99999999999999999999"))

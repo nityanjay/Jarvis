@@ -32,7 +32,9 @@ class MainActivity : ComponentActivity() {
     private var tts: TextToSpeech? = null
     private var recognizer: SpeechRecognizer? = null
     private val messages = mutableStateListOf<Message>()
-    private var pending by mutableStateOf<Pair<String, Intent>?>(null)
+    private var pending by mutableStateOf<Pair<String, () -> Unit>?>(null)
+    private var speak = false
+    @Volatile private var stopped = false
     private var listening by mutableStateOf(false)
     private val prefs by lazy { getSharedPreferences("voice", MODE_PRIVATE) }
     private val speechRate get() = prefs.getFloat("rate", 0.8f)
@@ -57,7 +59,9 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         store = Store(this)
         messages.addAll(store.messages())
-        tts = TextToSpeech(this) { }
+        tts = TextToSpeech(this) { result ->
+            if (result == TextToSpeech.SUCCESS) pickBestVoice()
+        }
         if (modelFile.exists()) {
             busy = true
             worker.execute { loadModel() }
@@ -91,7 +95,7 @@ class MainActivity : ComponentActivity() {
         }
         Column(Modifier.safeDrawingPadding().padding(16.dp)) {
             Text("JARVIS", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.primary)
-            Text("Try: open youtube · remember I like tea · show memory · forget 1 · speak slower · speak faster")
+            Text("Try: open youtube and search minecraft · do <task> · remember I like tea · show memory · forget 1 · speak slower · speak faster")
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(status, Modifier.weight(1f))
                 TextButton(enabled = !busy, onClick = { pickModel.launch(arrayOf("*/*")) }) { Text("Import model") }
@@ -113,7 +117,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        pending?.let { (label, intent) ->
+        pending?.let { (label, action) ->
             AlertDialog(
                 onDismissRequest = { cancel() },
                 title = { Text("Confirm action") },
@@ -121,9 +125,7 @@ class MainActivity : ComponentActivity() {
                 confirmButton = {
                     TextButton(onClick = {
                         pending = null
-                        runCatching { startActivity(intent) }
-                            .onSuccess { reply("Android accepted: $label") }
-                            .onFailure { reply("Could not do that: ${it.message}") }
+                        action()
                     }) { Text("Allow") }
                 },
                 dismissButton = { TextButton(onClick = { cancel() }) { Text("Cancel") } },
@@ -131,9 +133,117 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun ask(label: String, intent: Intent) {
+        pending = label to {
+            runCatching { startActivity(intent) }
+                .onSuccess { reply("Android accepted: $label") }
+                .onFailure { reply("Could not do that: ${it.message}") }
+            Unit
+        }
+    }
+
+    private fun search(where: String, query: String) {
+        val q = Uri.encode(query)
+        val (url, app) = when (where) {
+            "youtube" -> "https://www.youtube.com/results?search_query=$q" to "com.google.android.youtube"
+            "play store" -> "market://search?q=$q" to "com.android.vending"
+            "maps" -> "geo:0,0?q=$q" to "com.google.android.apps.maps"
+            else -> "https://www.google.com/search?q=$q" to null
+        }
+        ask("Search $where for $query", Intent(Intent.ACTION_VIEW, Uri.parse(url)).setPackage(app))
+    }
+
+    private fun startTask(goal: String) {
+        val service = AgentService.instance
+        if (brain == null) reply("Import a model first. Tasks need it.")
+        else if (service == null) {
+            reply("Turn on Jarvis in Accessibility settings, then ask again.")
+            ask("Open Accessibility settings", Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        } else pending = "Let Jarvis control the screen to: $goal" to { runTask(service, goal) }
+    }
+
+    private fun runTask(service: AgentService, goal: String) {
+        busy = true
+        stopped = false
+        status = "Working on your task..."
+        service.showStop { stopped = true }
+        worker.execute {
+            val result = runCatching { steps(service, goal) }
+                .getOrElse { "The task failed: ${it.message}" }
+            runOnUiThread {
+                service.hideStop()
+                busy = false
+                status = "Model ready"
+                reply(result)
+            }
+        }
+    }
+
+    /** Runs on the worker thread. Stops after 10 steps at most. */
+    private fun steps(service: AgentService, goal: String): String {
+        val history = mutableListOf<String>()
+        repeat(10) {
+            if (stopped) return "Stopped."
+            val screen = service.read() ?: return "I could not read the screen."
+            val ownScreen = screen.packageName == packageName
+            if (!ownScreen && isBlockedApp(screen.packageName)) {
+                return "I don't control this app for safety. Please continue yourself."
+            }
+            val view = if (ownScreen) "Jarvis is showing. Open the app you need." else screen.describe()
+            val reply = brain!!.nextStep("Goal: $goal\nDone so far: ${history.joinToString("; ")}\nScreen:\n$view")
+            if (stopped) return "Stopped."
+            val step = parseStep(reply) ?: return "I got confused and stopped."
+            // The screen may have changed while the model was thinking.
+            val now = service.read()
+            if (now?.packageName != screen.packageName) return "The screen changed, so I stopped."
+            val ok = when (step) {
+                Step.Done -> return "I believe the task is finished. Please check."
+                is Step.Open -> {
+                    val intent = findApp(step.app)?.second ?: return "I could not find ${step.app}."
+                    if (isBlockedApp(intent.`package` ?: intent.component?.packageName.orEmpty())) {
+                        return "I don't control ${step.app} for safety."
+                    }
+                    service.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    true
+                }
+                is Step.Tap -> {
+                    if (ownScreen) return "I got confused and stopped."
+                    val node = screen.nodes.getOrNull(step.index) ?: return "I got confused and stopped."
+                    val label = screen.labels[step.index]
+                    if (isRisky(label)) return "Next is \"$label\". Please tap that yourself if you want it."
+                    node.refresh() && service.tap(node)
+                }
+                is Step.Type -> {
+                    if (ownScreen) return "I got confused and stopped."
+                    val node = screen.nodes.getOrNull(step.index) ?: return "I got confused and stopped."
+                    node.refresh() && service.type(node, screen.labels[step.index], step.text)
+                }
+                is Step.Scroll -> !ownScreen && service.scroll(step.down)
+                Step.Back -> !ownScreen && service.back()
+            }
+            history.add(reply.lineSequence().first().take(80) + if (ok) "" else " (failed)")
+            Thread.sleep(1500)
+        }
+        return "I stopped after 10 steps. Please check the screen."
+    }
+
     private fun cancel() {
         pending = null
         reply("Cancelled.")
+    }
+
+    private fun pickBestVoice() {
+        val engine = tts ?: return
+        runCatching {
+            engine.voices
+                .filter {
+                    it.locale.language == "en" && it.locale.country == "IN" &&
+                        !it.isNetworkConnectionRequired &&
+                        TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED !in it.features
+                }
+                .maxByOrNull { it.quality }
+                ?.let { engine.voice = it }
+        }
     }
 
     private fun add(m: Message) {
@@ -143,6 +253,7 @@ class MainActivity : ComponentActivity() {
 
     private fun reply(text: String) {
         add(Message(false, text))
+        if (!speak) return
         tts?.setSpeechRate(speechRate)
         tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "reply")
     }
@@ -205,8 +316,10 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun handle(raw: String) {
+    private fun handle(raw: String, spoken: Boolean = false) {
         if (raw.isBlank() || busy) return
+        speak = spoken
+        if (!spoken) tts?.stop()
         add(Message(true, raw.trim()))
         val command = parse(raw)
         if (command == Command.Unknown && brain != null) think(raw.trim()) else run(command)
@@ -215,7 +328,9 @@ class MainActivity : ComponentActivity() {
     private fun run(c: Command) {
         when (c) {
             is Command.OpenApp -> openApp(c.name)
-            Command.OpenSettings -> pending = "Open Android settings" to Intent(Settings.ACTION_SETTINGS)
+            Command.OpenSettings -> ask("Open Android settings", Intent(Settings.ACTION_SETTINGS))
+            is Command.Search -> search(c.where, c.query)
+            is Command.Task -> startTask(c.goal)
             is Command.Remember -> reply("Saved as #${store.remember(c.fact)}.")
             Command.ShowMemory -> reply(
                 store.facts().joinToString("\n") { "#${it.first} ${it.second}" }.ifEmpty { "Memory is empty." }
@@ -230,15 +345,20 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun openApp(name: String) {
+    private fun findApp(name: String): Pair<String, Intent>? {
         val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val apps = packageManager.queryIntentActivities(launcher, 0)
             .map { it.loadLabel(packageManager).toString() to it.activityInfo.packageName }
         val match = apps.firstOrNull { it.first.equals(name, ignoreCase = true) }
             ?: apps.singleOrNull { it.first.contains(name, ignoreCase = true) }
         val intent = match?.let { packageManager.getLaunchIntentForPackage(it.second) }
-        if (match == null || intent == null) reply("I could not find one app called $name.")
-        else pending = "Open ${match.first}" to intent
+        return if (match == null || intent == null) null else match.first to intent
+    }
+
+    private fun openApp(name: String) {
+        val app = findApp(name)
+        if (app == null) reply("I could not find one app called $name.")
+        else ask("Open ${app.first}", app.second)
     }
 
     private fun startVoice() {
@@ -257,7 +377,7 @@ class MainActivity : ComponentActivity() {
             setRecognitionListener(object : RecognitionListener {
                 override fun onResults(results: Bundle) {
                     listening = false
-                    results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.let(::handle)
+                    results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.let { handle(it, spoken = true) }
                 }
                 override fun onError(error: Int) {
                     listening = false

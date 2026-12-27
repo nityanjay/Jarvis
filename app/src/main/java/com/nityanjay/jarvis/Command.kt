@@ -8,6 +8,8 @@ sealed interface Command {
     data object ShowMemory : Command
     data class Forget(val id: Long) : Command
     data class ChangeSpeed(val step: Float) : Command
+    data class Search(val where: String, val query: String) : Command
+    data class Task(val goal: String) : Command
     data object Unknown : Command
 }
 
@@ -25,7 +27,15 @@ fun parse(input: String): Command {
         val id = it.groupValues[1].toLongOrNull() ?: return Command.Unknown
         return Command.Forget(id)
     }
+    val places = "youtube|play store|google|chrome|maps"
+    Regex("^(?:open )?($places)(?: and| then)? search(?: for)? (.+)$", RegexOption.IGNORE_CASE)
+        .find(text)?.let { return Command.Search(it.groupValues[1].lowercase(), it.groupValues[2]) }
+    Regex("^search(?: for)? (.+) (?:on|in) ($places)$", RegexOption.IGNORE_CASE)
+        .find(text)?.let { return Command.Search(it.groupValues[2].lowercase(), it.groupValues[1]) }
     return when {
+        lower.startsWith("do ") -> Command.Task(text.substring(3).trim())
+        lower.startsWith("task ") -> Command.Task(text.substring(5).trim())
+        lower.startsWith("open ") && (" and " in lower || " then " in lower) -> Command.Task(text)
         lower == "speak slower" -> Command.ChangeSpeed(-0.1f)
         lower == "speak faster" -> Command.ChangeSpeed(0.1f)
         lower == "open settings" -> Command.OpenSettings
