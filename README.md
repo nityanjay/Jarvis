@@ -2,10 +2,11 @@
 
 A local-first personal assistant for Android, built in Kotlin and Jetpack Compose.
 
-## Working in 0.3.0 (needs testing on the tablet)
+## Working in 0.3.1 (needs testing on the tablet)
 - On-device AI (Gemma 4 E2B) after importing the model file
 - Search inside YouTube, Google, Maps or Play Store
 - Experimental screen agent (`do <task>`), with a STOP button and a 10-step limit
+- `call <name>` opens the dialer; you press call
 - Speaks only when you speak to it
 - Chat screen with saved history
 - Voice input (Android speech service; offline only if an offline language pack is installed) and spoken replies

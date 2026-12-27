@@ -10,6 +10,7 @@ sealed interface Command {
     data class ChangeSpeed(val step: Float) : Command
     data class Search(val where: String, val query: String) : Command
     data class Task(val goal: String) : Command
+    data class Call(val name: String) : Command
     data object Unknown : Command
 }
 
@@ -19,6 +20,10 @@ fun fromModel(reply: String): Command {
     if ('\n' in line) return Command.Unknown
     return parse(line).takeUnless { it is Command.Forget } ?: Command.Unknown
 }
+
+/** Stops the model from opening Settings when the user never mentioned them. */
+fun allowed(command: Command, userText: String): Boolean =
+    command != Command.OpenSettings || userText.contains("setting", ignoreCase = true)
 
 fun parse(input: String): Command {
     val text = input.trim().trimEnd('.', '!', '?')
@@ -33,6 +38,7 @@ fun parse(input: String): Command {
     Regex("^search(?: for)? (.+) (?:on|in) ($places)$", RegexOption.IGNORE_CASE)
         .find(text)?.let { return Command.Search(it.groupValues[2].lowercase(), it.groupValues[1]) }
     return when {
+        lower.startsWith("call ") -> Command.Call(text.substring(5).trim())
         lower.startsWith("do ") -> Command.Task(text.substring(3).trim())
         lower.startsWith("task ") -> Command.Task(text.substring(5).trim())
         lower.startsWith("open ") && (" and " in lower || " then " in lower) -> Command.Task(text)

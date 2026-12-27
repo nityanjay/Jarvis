@@ -35,6 +35,12 @@ class CommandTest {
         assertEquals(false, isBlockedApp("com.google.android.youtube"))
     }
 
+    @Test fun callsAndSettingsGuard() {
+        assertEquals(Command.Call("mom"), parse("Call mom."))
+        assertEquals(false, allowed(Command.OpenSettings, "ring my mother"))
+        assertEquals(true, allowed(Command.OpenSettings, "show me settings"))
+    }
+
     @Test fun rejectsOtherText() {
         assertEquals(Command.Unknown, parse("delete all my files"))
         assertEquals(Command.Unknown, parse("forget 99999999999999999999"))

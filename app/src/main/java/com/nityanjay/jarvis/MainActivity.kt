@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.provider.ContactsContract.CommonDataKinds.Phone
 import android.os.Bundle
 import android.provider.Settings
 import android.speech.RecognitionListener
@@ -34,6 +35,12 @@ class MainActivity : ComponentActivity() {
     private val messages = mutableStateListOf<Message>()
     private var pending by mutableStateOf<Pair<String, () -> Unit>?>(null)
     private var speak = false
+    private var callName = ""
+
+    private val contactsPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (granted) call(callName) else reply("Contacts permission was not granted.")
+        }
     @Volatile private var stopped = false
     private var listening by mutableStateOf(false)
     private val prefs by lazy { getSharedPreferences("voice", MODE_PRIVATE) }
@@ -140,6 +147,42 @@ class MainActivity : ComponentActivity() {
                 .onFailure { reply("Could not do that: ${it.message}") }
             Unit
         }
+    }
+
+    /** Opens the dialer with the number filled in. The user presses the call button. */
+    private fun call(name: String) {
+        if (name.matches(Regex("[+0-9 ()-]{5,}"))) return dial("this number", name)
+        if (checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+            callName = name
+            contactsPermission.launch(Manifest.permission.READ_CONTACTS)
+            return
+        }
+        val matches = mutableListOf<Pair<String, String>>()
+        contentResolver.query(
+            Phone.CONTENT_URI,
+            arrayOf(Phone.DISPLAY_NAME, Phone.NUMBER),
+            null, null, null,
+        )?.use { cursor ->
+            while (cursor.moveToNext()) {
+                val who = cursor.getString(0) ?: continue
+                val number = cursor.getString(1) ?: continue
+                if (who.contains(name, ignoreCase = true)) matches.add(who to number)
+            }
+        }
+        val exact = matches.filter { it.first.equals(name, ignoreCase = true) }
+        val found = exact.ifEmpty { matches }.distinctBy { it.second.filter(Char::isDigit).takeLast(10) }
+        if (found.isEmpty()) return reply("I found no contact called $name.")
+        if (found.size > 1) {
+            return reply("I found several numbers: " +
+                found.take(5).joinToString { "${it.first} ${it.second}" } + ". Say call and the number.")
+        }
+        dial(found[0].first, found[0].second)
+    }
+
+    private fun dial(who: String, number: String) {
+        val intent = Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", number, null))
+        if (intent.resolveActivity(packageManager) == null) reply("This device has no phone dialer.")
+        else ask("Open the dialer for $who ($number)", intent)
     }
 
     private fun search(where: String, query: String) {
@@ -308,7 +351,11 @@ class MainActivity : ComponentActivity() {
                 answer.fold(
                     {
                         val command = fromModel(it)
-                        if (command == Command.Unknown) reply(it) else run(command)
+                        when {
+                            command == Command.Unknown -> reply(it)
+                            !allowed(command, text) -> reply("I did not understand that.")
+                            else -> run(command)
+                        }
                     },
                     { reply("The model failed: ${it.message}") },
                 )
@@ -331,6 +378,7 @@ class MainActivity : ComponentActivity() {
             Command.OpenSettings -> ask("Open Android settings", Intent(Settings.ACTION_SETTINGS))
             is Command.Search -> search(c.where, c.query)
             is Command.Task -> startTask(c.goal)
+            is Command.Call -> call(c.name)
             is Command.Remember -> reply("Saved as #${store.remember(c.fact)}.")
             Command.ShowMemory -> reply(
                 store.facts().joinToString("\n") { "#${it.first} ${it.second}" }.ifEmpty { "Memory is empty." }
