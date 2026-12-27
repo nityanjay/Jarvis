@@ -6,6 +6,7 @@ import org.junit.Test
 class CommandTest {
     @Test fun parsesCommands() {
         assertEquals(Command.OpenApp("YouTube"), parse("Open YouTube."))
+        assertEquals(Command.ChangeSpeed(-0.1f), parse("Speak slower."))
         assertEquals(Command.OpenSettings, parse("open settings"))
         assertEquals(Command.Remember("I like tea"), parse("remember I like tea"))
         assertEquals(Command.ShowMemory, parse("What do you remember?"))

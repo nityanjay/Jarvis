@@ -22,6 +22,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
     private lateinit var store: Store
@@ -30,6 +31,8 @@ class MainActivity : ComponentActivity() {
     private val messages = mutableStateListOf<Message>()
     private var pending by mutableStateOf<Pair<String, Intent>?>(null)
     private var listening by mutableStateOf(false)
+    private val prefs by lazy { getSharedPreferences("voice", MODE_PRIVATE) }
+    private val speechRate get() = prefs.getFloat("rate", 0.8f)
 
     private val micPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -68,7 +71,7 @@ class MainActivity : ComponentActivity() {
         }
         Column(Modifier.safeDrawingPadding().padding(16.dp)) {
             Text("JARVIS", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.primary)
-            Text("Try: open youtube · remember I like tea · show memory · forget 1")
+            Text("Try: open youtube · remember I like tea · show memory · forget 1 · speak slower · speak faster")
             LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list) {
                 items(messages) { m ->
                     Text(
@@ -116,6 +119,7 @@ class MainActivity : ComponentActivity() {
 
     private fun reply(text: String) {
         add(Message(false, text))
+        tts?.setSpeechRate(speechRate)
         tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "reply")
     }
 
@@ -130,6 +134,11 @@ class MainActivity : ComponentActivity() {
                 store.facts().joinToString("\n") { "#${it.first} ${it.second}" }.ifEmpty { "Memory is empty." }
             )
             is Command.Forget -> reply(if (store.forget(c.id)) "Deleted #${c.id}." else "No memory #${c.id}.")
+            is Command.ChangeSpeed -> {
+                val rate = (speechRate + c.step).coerceIn(0.5f, 1.5f)
+                prefs.edit().putFloat("rate", rate).apply()
+                reply("Voice speed is now ${(rate * 100).roundToInt()} percent.")
+            }
             Command.Unknown -> reply("I only know a few commands so far. The AI model is not added yet.")
         }
     }

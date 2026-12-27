@@ -2,10 +2,11 @@
 
 A local-first personal assistant for Android, built in Kotlin and Jetpack Compose.
 
-## Working in 0.1.0 (needs testing on the tablet)
+## Working in 0.1.1 (needs testing on the tablet)
 - Chat screen with saved history
 - Voice input (Android speech service; offline only if an offline language pack is installed) and spoken replies
 - `open <app>` and `open settings`, each with a confirmation
+- `speak slower` and `speak faster` to change voice speed
 - `remember <fact>`, `show memory`, `forget <number>`
 
 ## Not built yet

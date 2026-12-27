@@ -7,6 +7,7 @@ sealed interface Command {
     data class Remember(val fact: String) : Command
     data object ShowMemory : Command
     data class Forget(val id: Long) : Command
+    data class ChangeSpeed(val step: Float) : Command
     data object Unknown : Command
 }
 
@@ -18,6 +19,8 @@ fun parse(input: String): Command {
         return Command.Forget(id)
     }
     return when {
+        lower == "speak slower" -> Command.ChangeSpeed(-0.1f)
+        lower == "speak faster" -> Command.ChangeSpeed(0.1f)
         lower == "open settings" -> Command.OpenSettings
         lower.startsWith("open ") -> Command.OpenApp(text.substring(5).trim())
         lower.startsWith("remember ") -> Command.Remember(text.substring(9).trim())
