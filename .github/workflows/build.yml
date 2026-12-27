@@ -18,6 +18,13 @@ jobs:
         with:
           path: ~/.android/debug.keystore
           key: debug-keystore-v1
+      - name: Download the offline wake word model
+        run: |
+          curl -fsSL -o /tmp/vosk.zip https://alphacephei.com/vosk/models/vosk-model-small-en-in-0.4.zip
+          mkdir -p app/src/main/assets
+          unzip -q /tmp/vosk.zip -d /tmp/vosk
+          mv /tmp/vosk/vosk-model-small-en-in-0.4 app/src/main/assets/model-en
+          echo vosk-en-in-0.4 > app/src/main/assets/model-en/uuid
       - run: gradle testDebugUnitTest assembleDebug --stacktrace
       - uses: actions/upload-artifact@v4
         with:

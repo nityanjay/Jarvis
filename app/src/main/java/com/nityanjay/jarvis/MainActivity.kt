@@ -33,7 +33,6 @@ class MainActivity : ComponentActivity() {
     private var tts: TextToSpeech? = null
     private var recognizer: SpeechRecognizer? = null
     private val messages = mutableStateListOf<Message>()
-    private var pending by mutableStateOf<Pair<String, () -> Unit>?>(null)
     private var speak = false
     private var callName = ""
 
@@ -56,6 +55,8 @@ class MainActivity : ComponentActivity() {
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             if (uri != null) importModel(uri)
         }
+
+    private var wakeOn by mutableStateOf(false)
 
     private val micPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -85,6 +86,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        stopService(Intent(this, WakeService::class.java))
         recognizer?.destroy()
         tts?.shutdown()
         store.close()
@@ -105,6 +107,7 @@ class MainActivity : ComponentActivity() {
             Text("Try: open youtube and search minecraft · do <task> · remember I like tea · show memory · forget 1 · speak slower · speak faster")
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(status, Modifier.weight(1f))
+                TextButton(onClick = { toggleWake() }) { Text(if (wakeOn) "Hey Yuji: on" else "Hey Yuji: off") }
                 TextButton(enabled = !busy, onClick = { pickModel.launch(arrayOf("*/*")) }) { Text("Import model") }
             }
             LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list) {
@@ -124,29 +127,12 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        pending?.let { (label, action) ->
-            AlertDialog(
-                onDismissRequest = { cancel() },
-                title = { Text("Confirm action") },
-                text = { Text(label) },
-                confirmButton = {
-                    TextButton(onClick = {
-                        pending = null
-                        action()
-                    }) { Text("Allow") }
-                },
-                dismissButton = { TextButton(onClick = { cancel() }) { Text("Cancel") } },
-            )
-        }
     }
 
-    private fun ask(label: String, intent: Intent) {
-        pending = label to {
-            runCatching { startActivity(intent) }
-                .onSuccess { reply("Android accepted: $label") }
-                .onFailure { reply("Could not do that: ${it.message}") }
-            Unit
-        }
+    private fun launch(label: String, intent: Intent) {
+        runCatching { startActivity(intent) }
+            .onSuccess { reply(label) }
+            .onFailure { reply("Could not do that: ${it.message}") }
     }
 
     /** Opens the dialer with the number filled in. The user presses the call button. */
@@ -182,7 +168,7 @@ class MainActivity : ComponentActivity() {
     private fun dial(who: String, number: String) {
         val intent = Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", number, null))
         if (intent.resolveActivity(packageManager) == null) reply("This device has no phone dialer.")
-        else ask("Open the dialer for $who ($number)", intent)
+        else launch("Opening the dialer for $who. Press call.", intent)
     }
 
     private fun search(where: String, query: String) {
@@ -193,7 +179,7 @@ class MainActivity : ComponentActivity() {
             "maps" -> "geo:0,0?q=$q" to "com.google.android.apps.maps"
             else -> "https://www.google.com/search?q=$q" to null
         }
-        ask("Search $where for $query", Intent(Intent.ACTION_VIEW, Uri.parse(url)).setPackage(app))
+        launch("Searching $where for $query", Intent(Intent.ACTION_VIEW, Uri.parse(url)).setPackage(app))
     }
 
     private fun startTask(goal: String) {
@@ -201,8 +187,8 @@ class MainActivity : ComponentActivity() {
         if (brain == null) reply("Import a model first. Tasks need it.")
         else if (service == null) {
             reply("Turn on Jarvis in Accessibility settings, then ask again.")
-            ask("Open Accessibility settings", Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-        } else pending = "Let Jarvis control the screen to: $goal" to { runTask(service, goal) }
+            launch("Opening Accessibility settings", Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        } else runTask(service, goal)
     }
 
     private fun runTask(service: AgentService, goal: String) {
@@ -268,11 +254,6 @@ class MainActivity : ComponentActivity() {
             Thread.sleep(1500)
         }
         return "I stopped after 10 steps. Please check the screen."
-    }
-
-    private fun cancel() {
-        pending = null
-        reply("Cancelled.")
     }
 
     private fun pickBestVoice() {
@@ -375,7 +356,7 @@ class MainActivity : ComponentActivity() {
     private fun run(c: Command) {
         when (c) {
             is Command.OpenApp -> openApp(c.name)
-            Command.OpenSettings -> ask("Open Android settings", Intent(Settings.ACTION_SETTINGS))
+            Command.OpenSettings -> launch("Opening Android settings", Intent(Settings.ACTION_SETTINGS))
             is Command.Search -> search(c.where, c.query)
             is Command.Task -> startTask(c.goal)
             is Command.Call -> call(c.name)
@@ -406,7 +387,40 @@ class MainActivity : ComponentActivity() {
     private fun openApp(name: String) {
         val app = findApp(name)
         if (app == null) reply("I could not find one app called $name.")
-        else ask("Open ${app.first}", app.second)
+        else launch("Opening ${app.first}", app.second)
+    }
+
+    private fun wake(action: String? = null) {
+        val intent = Intent(this, WakeService::class.java).setAction(action)
+        runCatching { startForegroundService(intent) }
+            .onFailure { reply("Could not start the wake word: ${it.message}") }
+    }
+
+    private fun toggleWake() {
+        if (wakeOn) {
+            stopService(Intent(this, WakeService::class.java))
+            wakeOn = false
+        } else if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            micPermission.launch(Manifest.permission.RECORD_AUDIO)
+        } else if (AgentService.instance == null) {
+            launch("Turn on Jarvis in Accessibility, then tap Hey Yuji again.",
+                Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        } else {
+            wakeOn = true
+            wake()
+        }
+    }
+
+    private fun resumeWake() {
+        if (wakeOn) wake()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.getBooleanExtra("listen", false)) {
+            // Wait until the screen is in front before opening the microphone.
+            window.decorView.postDelayed({ startVoice() }, 500)
+        }
     }
 
     private fun startVoice() {
@@ -420,16 +434,19 @@ class MainActivity : ComponentActivity() {
             return
         }
         tts?.stop()
+        if (wakeOn) wake(WakeService.PAUSE)
         recognizer?.destroy()
         recognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
             setRecognitionListener(object : RecognitionListener {
                 override fun onResults(results: Bundle) {
                     listening = false
                     results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.let { handle(it, spoken = true) }
+                    resumeWake()
                 }
                 override fun onError(error: Int) {
                     listening = false
                     reply("Speech recognition failed (code $error).")
+                    resumeWake()
                 }
                 override fun onReadyForSpeech(params: Bundle?) = Unit
                 override fun onBeginningOfSpeech() = Unit
@@ -452,5 +469,6 @@ class MainActivity : ComponentActivity() {
     private fun stopListening() {
         recognizer?.cancel()
         listening = false
+        resumeWake()
     }
 }

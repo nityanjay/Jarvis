@@ -41,6 +41,11 @@ class CommandTest {
         assertEquals(true, allowed(Command.OpenSettings, "show me settings"))
     }
 
+    @Test fun detectsWakePhrase() {
+        assertEquals(true, isWakePhrase("{\"partial\" : \"hey you ji\"}"))
+        assertEquals(false, isWakePhrase("{\"partial\" : \"hey you\"}"))
+    }
+
     @Test fun rejectsOtherText() {
         assertEquals(Command.Unknown, parse("delete all my files"))
         assertEquals(Command.Unknown, parse("forget 99999999999999999999"))
